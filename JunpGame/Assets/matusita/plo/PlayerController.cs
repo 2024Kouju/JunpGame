@@ -50,10 +50,18 @@ public class PlayerController : MonoBehaviour
 
     private void OnCollisionEnter2D(Collision2D collision)
     {
-        // 地面に触れたらジャンプ可能
+        // 地面との衝突判定
         if (collision.gameObject.CompareTag("Ground"))
         {
-            isGrounded = true;
+            foreach (ContactPoint2D point in collision.contacts)
+            {
+                // プレイヤーの足元が地面に接触している
+                if (point.normal.y > 0.5f)
+                {
+                    isGrounded = true;
+                    break;
+                }
+            }
         }
 
         // Enemyに触れたら2秒間動けなくする
