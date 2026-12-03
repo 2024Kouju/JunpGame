@@ -133,6 +133,11 @@ MonoBehaviour:
   springJumpForce: 15
   spawnY: -1
   animationPlaybackSpeed: 1
+  stompJumpForce: 5
+  headHuntJumpForce: 12
+  stompTopTolerance: 0.2
+  stompInputBufferTime: 0.11
+  headHuntWindow: 0.11
 --- !u!114 &4687344847358866091
 MonoBehaviour:
   m_ObjectHideFlags: 0

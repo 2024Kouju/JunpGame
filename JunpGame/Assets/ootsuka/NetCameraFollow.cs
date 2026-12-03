@@ -10,7 +10,6 @@ public class NetCameraFollow : MonoBehaviour
 
     private void LateUpdate()
     {
-        // 自分が操作しているPlayerを探す
         if (target == null)
         {
             FindTarget();
@@ -19,7 +18,6 @@ public class NetCameraFollow : MonoBehaviour
         if (target == null)
             return;
 
-        // 補間せず、Playerの位置に直接追従
         transform.position = target.position + offset;
     }
 
@@ -32,11 +30,20 @@ public class NetCameraFollow : MonoBehaviour
 
         foreach (PlayerMove player in players)
         {
+            // デバッグプレイヤーを優先
+            if (player.CompareTag("DebugPlayer"))
+            {
+                target = player.transform;
+                return;
+            }
+
+            // 通常のネットワークプレイヤー
             if (player.IsSpawned && player.IsOwner)
             {
                 target = player.transform;
-                break;
+                return;
             }
         }
     }
 }
+
