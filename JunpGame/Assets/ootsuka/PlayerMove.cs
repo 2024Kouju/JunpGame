@@ -1,3 +1,4 @@
+
 using System;
 using System.Collections.Generic;
 using Unity.Netcode;
@@ -17,6 +18,13 @@ public class PlayerMove : NetworkBehaviour
 
     [Header("Spring Settings")]
     public float springJumpForce = 15f;
+
+    [Header("Fast Fall Settings")]
+    public float gravityIncrease = 0.01f;
+    public float maxGravityScale = 5f;
+
+    private float normalGravityScale;
+    private bool fastFallInput = false;
 
     [Header("GameScene Spawn")]
     public float spawnY = -1f;
@@ -93,6 +101,9 @@ public class PlayerMove : NetworkBehaviour
 
         rb.constraints = RigidbodyConstraints2D.FreezeRotation;
 
+        // 通常の重力を保存
+        normalGravityScale = rb.gravityScale;
+
         if (animator != null)
         {
             animator.speed = animationPlaybackSpeed;
@@ -133,6 +144,9 @@ public class PlayerMove : NetworkBehaviour
 
             moveInput = new Vector2(x, 0f);
 
+            // Sキー入力
+            fastFallInput = Input.GetKey(KeyCode.S);
+
             if (Input.GetKeyDown(KeyCode.W))
             {
                 if (isGrounded)
@@ -165,7 +179,13 @@ public class PlayerMove : NetworkBehaviour
         if (Input.GetKey(KeyCode.D))
             inputX = 1f;
 
-        SendInputServerRpc(new Vector2(inputX, 0f));
+        // Sキー入力
+        fastFallInput = Input.GetKey(KeyCode.S);
+
+        SendInputServerRpc(
+            new Vector2(inputX, 0f),
+            fastFallInput
+        );
 
         if (Input.GetKeyDown(KeyCode.W))
             JumpServerRpc();
@@ -190,9 +210,10 @@ public class PlayerMove : NetworkBehaviour
         animator.SetFloat("Speed", speed);
 
         animator.SetBool(
-    "Grounded",
-    debugMode ? isGrounded : Grounded.Value
-);
+            "Grounded",
+            debugMode ? isGrounded : Grounded.Value
+        );
+
         // キャラクターごとの左右反転
         bool reverseFlipDirection = false;
 
@@ -220,12 +241,16 @@ public class PlayerMove : NetworkBehaviour
 
     // 移動情報をサーバーへ送信
     [ServerRpc(Delivery = RpcDelivery.Unreliable)]
-    private void SendInputServerRpc(Vector2 input)
+    private void SendInputServerRpc(
+        Vector2 input,
+        bool fastFall
+    )
     {
         if (!IsGameScene())
             return;
 
         moveInput = input;
+        fastFallInput = fastFall;
     }
 
     // ジャンプ処理
@@ -306,6 +331,23 @@ public class PlayerMove : NetworkBehaviour
             moveInput.x * moveSpeed,
             rb.velocity.y
         );
+
+        // Sキーを押している間、空中で重力を増やす
+        if (!isGrounded && fastFallInput)
+        {
+            rb.gravityScale += gravityIncrease;
+
+            // 最大重力を制限
+            rb.gravityScale = Mathf.Min(
+                rb.gravityScale,
+                maxGravityScale
+            );
+        }
+        else
+        {
+            // 通常の重力に戻す
+            rb.gravityScale = normalGravityScale;
+        }
 
         // 物理演算前の落下速度を保存
         verticalVelocityBeforePhysics = rb.velocity.y;
@@ -555,7 +597,10 @@ public class PlayerMove : NetworkBehaviour
         );
 
         rb.velocity = Vector2.zero;
+        rb.gravityScale = normalGravityScale;
+
         moveInput = Vector2.zero;
+        fastFallInput = false;
 
         stompInputBufferTimer = 0f;
         stompOpportunityTimer = 0f;
@@ -579,6 +624,10 @@ public class PlayerMove : NetworkBehaviour
         }
 
         moveInput = Vector2.zero;
+        fastFallInput = false;
+
+        if (rb != null)
+            rb.gravityScale = normalGravityScale;
 
         stompInputBufferTimer = 0f;
         stompOpportunityTimer = 0f;
