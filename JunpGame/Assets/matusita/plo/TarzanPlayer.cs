@@ -41,12 +41,12 @@ public class TarzanPlayer : MonoBehaviour
 
         if (Input.GetKey(KeyCode.A))
         {
-            rb.AddForce(Vector2.left * 5f);
+            rb.AddForce(Vector2.left * 15f);
         }
 
         if (Input.GetKey(KeyCode.D))
         {
-            rb.AddForce(Vector2.right * 5f);
+            rb.AddForce(Vector2.right * 15f);
         }
 
         if (Input.GetKeyDown(KeyCode.W))
