@@ -1,4 +1,5 @@
-﻿using System.Collections.Generic;
+﻿
+using System.Collections.Generic;
 using Unity.Netcode;
 using UnityEngine;
 using TMPro;
@@ -7,7 +8,6 @@ public class PlayerPositionGauge : MonoBehaviour
 {
     [Header("UI")]
     [SerializeField] private RectTransform gaugeRect;
-
     [SerializeField] private RectTransform markerPrefab;
 
     [Header("World Y range")]
@@ -17,6 +17,19 @@ public class PlayerPositionGauge : MonoBehaviour
     [Header("Marker")]
     [SerializeField] private int fontSize = 18;
     [SerializeField] private float markerOffsetX = -5f;
+
+    [Header("雨の設定")]
+    [SerializeField] private DayNightBackground dayNightBackground;
+    [SerializeField] private float rainThresholdMeters = 500f;
+
+    [Header("高度設定")]
+    [SerializeField] private float startWorldY = 0f;
+
+    // Unityの座標1単位が何mか
+    [SerializeField] private float metersPerWorldUnit = 1f;
+
+    [Header("デバッグプレイヤー")]
+    [SerializeField] private Transform debugPlayer;
 
     private readonly Dictionary<ulong, RectTransform> markers =
         new Dictionary<ulong, RectTransform>();
@@ -32,11 +45,12 @@ public class PlayerPositionGauge : MonoBehaviour
 
     private void Update()
     {
-        if (gaugeRect == null || markerPrefab == null)
-            return;
-
         PlayerMove[] players = FindObjectsOfType<PlayerMove>();
+
         HashSet<ulong> existingPlayers = new HashSet<ulong>();
+
+        // 現在誰かが500m以上にいるか
+        bool shouldRain = false;
 
         foreach (PlayerMove player in players)
         {
@@ -44,14 +58,46 @@ public class PlayerPositionGauge : MonoBehaviour
                 continue;
 
             ulong clientId = player.OwnerClientId;
+
             existingPlayers.Add(clientId);
+
+            // 現在の高度を確認
+            if (GetHeightMeters(player.transform) >= rainThresholdMeters)
+            {
+                shouldRain = true;
+            }
+
+            // UIが設定されていなければマーカー処理を省略
+            if (gaugeRect == null || markerPrefab == null)
+                continue;
 
             if (!markers.ContainsKey(clientId))
                 CreateMarker(clientId);
 
-            UpdateMarker(player, clientId);
+            if (markers.ContainsKey(clientId))
+                UpdateMarker(player, clientId);
         }
 
+        // デバッグプレイヤーの高度を確認
+        if (debugPlayer != null)
+        {
+            if (GetHeightMeters(debugPlayer) >= rainThresholdMeters)
+            {
+                shouldRain = true;
+            }
+        }
+
+        // 雨モードを切り替える
+        if (dayNightBackground != null)
+        {
+            dayNightBackground.SetRainMode(shouldRain);
+        }
+
+        // マーカーが設定されていない場合はここで終了
+        if (gaugeRect == null || markerPrefab == null)
+            return;
+
+        // 存在しなくなったプレイヤーのマーカーを削除
         List<ulong> removeIds = new List<ulong>();
 
         foreach (ulong id in markers.Keys)
@@ -63,10 +109,25 @@ public class PlayerPositionGauge : MonoBehaviour
         foreach (ulong id in removeIds)
         {
             Destroy(markers[id].gameObject);
+
             markers.Remove(id);
             markerTexts.Remove(id);
         }
     }
+
+    // =====================================
+    // 高度をメートルに変換
+    // =====================================
+
+    private float GetHeightMeters(Transform target)
+    {
+        return (target.position.y - startWorldY)
+            * metersPerWorldUnit;
+    }
+
+    // =====================================
+    // マーカー作成
+    // =====================================
 
     private void CreateMarker(ulong clientId)
     {
@@ -89,16 +150,26 @@ public class PlayerPositionGauge : MonoBehaviour
         }
 
         markerText.text = "▶     P" + (clientId + 1);
+
         markerText.fontSize = fontSize;
-        markerText.alignment = TextAlignmentOptions.Left;
+
+        markerText.alignment =
+            TextAlignmentOptions.Left;
+
         markerText.color = GetPlayerColor(clientId);
 
-        markerText.outlineColor = new Color(0f, 0f, 0f, 0.8f);
+        markerText.outlineColor =
+            new Color(0f, 0f, 0f, 0.8f);
+
         markerText.outlineWidth = 0.15f;
 
         markers.Add(clientId, markerRect);
         markerTexts.Add(clientId, markerText);
     }
+
+    // =====================================
+    // プレイヤーの色
+    // =====================================
 
     private Color GetPlayerColor(ulong clientId)
     {
@@ -106,16 +177,25 @@ public class PlayerPositionGauge : MonoBehaviour
         {
             case 0:
                 return new Color(1f, 0.35f, 0.25f);
+
             case 1:
                 return new Color(0.3f, 0.7f, 1f);
+
             case 2:
                 return new Color(1f, 0.85f, 0.25f);
+
             default:
                 return Color.white;
         }
     }
 
-    private void UpdateMarker(PlayerMove player, ulong clientId)
+    // =====================================
+    // マーカー位置更新
+    // =====================================
+
+    private void UpdateMarker(
+        PlayerMove player,
+        ulong clientId)
     {
         RectTransform marker = markers[clientId];
 

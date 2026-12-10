@@ -161,4 +161,4 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 099c0228949d5bb418687441e626a95d, type: 3}
   m_Name: 
   m_EditorClassIdentifier: 
-  bounceForce: 18
+  bounceForce: 20

@@ -26,6 +26,12 @@ public class PlayerMove : NetworkBehaviour
     private float normalGravityScale;
     private bool fastFallInput = false;
 
+    [Header("Slippery Floor Settings")]
+    public float slipperyAcceleration = 20f;
+
+    private bool isSlippery = false;
+    private float slipperyFriction = 0.98f;
+
     [Header("GameScene Spawn")]
     public float spawnY = -1f;
 
@@ -33,19 +39,10 @@ public class PlayerMove : NetworkBehaviour
     public float animationPlaybackSpeed = 1f;
 
     [Header("Stomp Settings")]
-    // 通常の踏みつけジャンプ
     public float stompJumpForce = 9f;
-
-    // 頭狩り成功時の大ジャンプ
     public float headHuntJumpForce = 15f;
-
-    // 頭の判定に使う高さの許容範囲
     public float stompTopTolerance = 0.2f;
-
-    // 踏みつけ前にWキー入力を受け付ける時間
     public float stompInputBufferTime = 0.15f;
-
-    // 踏みつけ後にWキー入力を受け付ける時間
     public float headHuntWindow = 0.15f;
 
     [Header("Debug Settings")]
@@ -53,13 +50,10 @@ public class PlayerMove : NetworkBehaviour
 
     private float stompInputBufferTimer = 0f;
     private float stompOpportunityTimer = 0f;
-
     private bool stompOpportunityActive = false;
 
-    // 物理演算前の落下速度
     private float verticalVelocityBeforePhysics = 0f;
 
-    // 同じ相手を連続して踏みつけないための管理
     private HashSet<Collider2D> stompContacts =
         new HashSet<Collider2D>();
 
@@ -74,11 +68,9 @@ public class PlayerMove : NetworkBehaviour
 
     private Vector3 previousPosition;
 
-    // 接触している足場を個別に管理
     private HashSet<Collider2D> groundColliders =
         new HashSet<Collider2D>();
 
-    // 接地状態を全員に同期
     private NetworkVariable<bool> Grounded =
         new NetworkVariable<bool>(
             false,
@@ -91,6 +83,13 @@ public class PlayerMove : NetworkBehaviour
         return SceneManager.GetActiveScene().name == "GameScene";
     }
 
+    // 滑る床から呼び出される
+    public void SetSlippery(bool slippery, float friction)
+    {
+        isSlippery = slippery;
+        slipperyFriction = Mathf.Clamp01(friction);
+    }
+
     private void Awake()
     {
         rb = GetComponent<Rigidbody2D>();
@@ -101,7 +100,6 @@ public class PlayerMove : NetworkBehaviour
 
         rb.constraints = RigidbodyConstraints2D.FreezeRotation;
 
-        // 通常の重力を保存
         normalGravityScale = rb.gravityScale;
 
         if (animator != null)
@@ -144,7 +142,6 @@ public class PlayerMove : NetworkBehaviour
 
             moveInput = new Vector2(x, 0f);
 
-            // Sキー入力
             fastFallInput = Input.GetKey(KeyCode.S);
 
             if (Input.GetKeyDown(KeyCode.W))
@@ -179,7 +176,6 @@ public class PlayerMove : NetworkBehaviour
         if (Input.GetKey(KeyCode.D))
             inputX = 1f;
 
-        // Sキー入力
         fastFallInput = Input.GetKey(KeyCode.S);
 
         SendInputServerRpc(
@@ -214,7 +210,6 @@ public class PlayerMove : NetworkBehaviour
             debugMode ? isGrounded : Grounded.Value
         );
 
-        // キャラクターごとの左右反転
         bool reverseFlipDirection = false;
 
         if (lobbyPlayer != null)
@@ -260,7 +255,6 @@ public class PlayerMove : NetworkBehaviour
         if (!IsGameScene())
             return;
 
-        // 地面にいる場合は通常ジャンプ
         if (isGrounded)
         {
             rb.velocity = new Vector2(
@@ -269,11 +263,9 @@ public class PlayerMove : NetworkBehaviour
             );
 
             ClearGroundContacts();
-
             return;
         }
 
-        // 踏みつけ後の受付時間内なら頭狩り
         if (stompOpportunityActive &&
             stompOpportunityTimer > 0f)
         {
@@ -281,7 +273,6 @@ public class PlayerMove : NetworkBehaviour
             return;
         }
 
-        // 踏みつける前のWキー入力を保存
         stompInputBufferTimer = stompInputBufferTime;
     }
 
@@ -314,7 +305,7 @@ public class PlayerMove : NetworkBehaviour
             stompInputBufferTimer -= Time.fixedDeltaTime;
         }
 
-        // 踏みつけ後の頭狩り受付時間を減らす
+        // 踏みつけ後の頭狩り受付時間
         if (stompOpportunityActive)
         {
             stompOpportunityTimer -= Time.fixedDeltaTime;
@@ -327,17 +318,54 @@ public class PlayerMove : NetworkBehaviour
         }
 
         // 横移動
-        rb.velocity = new Vector2(
-            moveInput.x * moveSpeed,
-            rb.velocity.y
-        );
+        if (isSlippery)
+        {
+            if (Mathf.Abs(moveInput.x) > 0.01f)
+            {
+                // 氷の上では徐々に加速する
+                float targetSpeed =
+                    moveInput.x * moveSpeed;
+
+                float newSpeed = Mathf.MoveTowards(
+                    rb.velocity.x,
+                    targetSpeed,
+                    slipperyAcceleration * Time.fixedDeltaTime
+                );
+
+                rb.velocity = new Vector2(
+                    newSpeed,
+                    rb.velocity.y
+                );
+            }
+            else
+            {
+                // キーを離しても慣性で滑る
+                float newSpeed =
+                    rb.velocity.x * slipperyFriction;
+
+                if (Mathf.Abs(newSpeed) < 0.05f)
+                    newSpeed = 0f;
+
+                rb.velocity = new Vector2(
+                    newSpeed,
+                    rb.velocity.y
+                );
+            }
+        }
+        else
+        {
+            // 通常の床
+            rb.velocity = new Vector2(
+                moveInput.x * moveSpeed,
+                rb.velocity.y
+            );
+        }
 
         // Sキーを押している間、空中で重力を増やす
         if (!isGrounded && fastFallInput)
         {
             rb.gravityScale += gravityIncrease;
 
-            // 最大重力を制限
             rb.gravityScale = Mathf.Min(
                 rb.gravityScale,
                 maxGravityScale
@@ -345,11 +373,9 @@ public class PlayerMove : NetworkBehaviour
         }
         else
         {
-            // 通常の重力に戻す
             rb.gravityScale = normalGravityScale;
         }
 
-        // 物理演算前の落下速度を保存
         verticalVelocityBeforePhysics = rb.velocity.y;
     }
 
@@ -358,7 +384,6 @@ public class PlayerMove : NetworkBehaviour
         if ((!debugMode && !IsServer) || !IsGameScene())
             return;
 
-        // プレイヤーを踏んだか確認
         if (TryStompPlayer(collision))
             return;
 
@@ -388,7 +413,6 @@ public class PlayerMove : NetworkBehaviour
         }
     }
 
-    // 接触し続けている間も判定
     private void OnCollisionStay2D(Collision2D collision)
     {
         if ((!debugMode && !IsServer) || !IsGameScene())
@@ -403,7 +427,6 @@ public class PlayerMove : NetworkBehaviour
         }
     }
 
-    // 足場との接触が終了したとき
     private void OnCollisionExit2D(Collision2D collision)
     {
         if ((!debugMode && !IsServer) || !IsGameScene())
@@ -414,7 +437,6 @@ public class PlayerMove : NetworkBehaviour
         if (collision.collider.CompareTag("Ground"))
         {
             groundColliders.Remove(collision.collider);
-
             UpdateGroundedState();
         }
     }
@@ -437,23 +459,18 @@ public class PlayerMove : NetworkBehaviour
         if (otherPlayer.playerCollider == null)
             return false;
 
-        // 落下中だけ踏みつけ可能
         if (verticalVelocityBeforePhysics >= -0.1f)
             return false;
 
-        // 同じ相手を連続判定しない
         if (stompContacts.Contains(collision.collider))
             return false;
 
-        // 相手の頭の高さ
         float otherTop =
             otherPlayer.playerCollider.bounds.max.y;
 
-        // 自分の足元の高さ
         float myBottom =
             playerCollider.bounds.min.y;
 
-        // 自分の足元が相手の頭付近にあるか
         float heightDifference = myBottom - otherTop;
 
         if (heightDifference < -stompTopTolerance ||
@@ -462,7 +479,6 @@ public class PlayerMove : NetworkBehaviour
             return false;
         }
 
-        // 上から接触しているか確認
         bool fromAbove = false;
 
         foreach (ContactPoint2D contact in collision.contacts)
@@ -477,24 +493,21 @@ public class PlayerMove : NetworkBehaviour
         if (!fromAbove)
             return false;
 
-        // 踏みつけ成功
         stompContacts.Add(collision.collider);
 
-        // 接地状態を解除
         ClearGroundContacts();
 
-        // まず通常の小さなジャンプ
+        // 通常の小さなジャンプ
         rb.velocity = new Vector2(
             rb.velocity.x,
             stompJumpForce
         );
 
-        // 踏みつけ後の頭狩り受付を開始
+        // 頭狩り受付を開始
         stompOpportunityActive = true;
         stompOpportunityTimer = headHuntWindow;
 
         // 踏みつけ前にWキーが押されていた場合
-        // すぐに頭狩りを実行
         if (stompInputBufferTimer > 0f)
         {
             HeadHuntJump();
@@ -508,7 +521,6 @@ public class PlayerMove : NetworkBehaviour
     // 足場との接触状態を更新
     private void UpdateGroundContact(Collision2D collision)
     {
-        // 上向きの面に接触しているか確認
         bool standingOnGround = false;
 
         foreach (ContactPoint2D contact in collision.contacts)
@@ -520,7 +532,6 @@ public class PlayerMove : NetworkBehaviour
             }
         }
 
-        // 上昇中は接地扱いにしない
         if (rb.velocity.y > 0.1f)
             return;
 
@@ -602,6 +613,9 @@ public class PlayerMove : NetworkBehaviour
         moveInput = Vector2.zero;
         fastFallInput = false;
 
+        isSlippery = false;
+        slipperyFriction = 0.98f;
+
         stompInputBufferTimer = 0f;
         stompOpportunityTimer = 0f;
         stompOpportunityActive = false;
@@ -625,6 +639,8 @@ public class PlayerMove : NetworkBehaviour
 
         moveInput = Vector2.zero;
         fastFallInput = false;
+
+        isSlippery = false;
 
         if (rb != null)
             rb.gravityScale = normalGravityScale;
