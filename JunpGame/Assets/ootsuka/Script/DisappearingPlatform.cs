@@ -57,7 +57,7 @@ public class DisappearingPlatform : NetworkBehaviour
         if (!IsAuthority())
             return;
 
-        if (!collision.gameObject.CompareTag("DebugPlayer"))
+        if (!collision.gameObject.CompareTag("Player"))
             return;
 
         if (isTriggered)

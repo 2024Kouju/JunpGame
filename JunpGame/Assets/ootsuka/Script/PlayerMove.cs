@@ -61,23 +61,31 @@ public class PlayerMove : NetworkBehaviour
     private Collider2D playerCollider;
     private Animator animator;
     private SpriteRenderer spriteRenderer;
-    private LobbyPlayer lobbyPlayer;
 
+    // サーバーが受け取った移動入力
     private Vector2 moveInput;
-    private bool isGrounded = false;
 
-    private Vector3 previousPosition;
+    private bool isGrounded = false;
 
     private HashSet<Collider2D> groundColliders =
         new HashSet<Collider2D>();
 
+    // アニメーション用の移動方向を全員に同期
+    // 正の値：右、負の値：左、0：停止
+    private NetworkVariable<float> NetworkAnimationSpeed =
+        new NetworkVariable<float>(
+            0f,
+            NetworkVariableReadPermission.Everyone,
+            NetworkVariableWritePermission.Server
+        );
+
+    // 接地状態をネットワーク同期
     private NetworkVariable<bool> Grounded =
         new NetworkVariable<bool>(
             false,
             NetworkVariableReadPermission.Everyone,
             NetworkVariableWritePermission.Server
         );
-
     private bool IsGameScene()
     {
         return SceneManager.GetActiveScene().name == "GameScene";
@@ -96,7 +104,6 @@ public class PlayerMove : NetworkBehaviour
         playerCollider = GetComponent<Collider2D>();
         animator = GetComponent<Animator>();
         spriteRenderer = GetComponent<SpriteRenderer>();
-        lobbyPlayer = GetComponent<LobbyPlayer>();
 
         rb.constraints = RigidbodyConstraints2D.FreezeRotation;
 
@@ -110,8 +117,6 @@ public class PlayerMove : NetworkBehaviour
 
     public override void OnNetworkSpawn()
     {
-        previousPosition = transform.position;
-
         if (IsServer)
         {
             NetworkManager.SceneManager.OnLoadEventCompleted
@@ -127,11 +132,11 @@ public class PlayerMove : NetworkBehaviour
         if (!IsGameScene())
             return;
 
+        // =================================
         // デバッグモード
+        // =================================
         if (debugMode)
         {
-            UpdateAnimation();
-
             float x = 0f;
 
             if (Input.GetKey(KeyCode.A))
@@ -143,6 +148,8 @@ public class PlayerMove : NetworkBehaviour
             moveInput = new Vector2(x, 0f);
 
             fastFallInput = Input.GetKey(KeyCode.S);
+
+            UpdateAnimation();
 
             if (Input.GetKeyDown(KeyCode.W))
             {
@@ -163,11 +170,18 @@ public class PlayerMove : NetworkBehaviour
         if (!IsSpawned)
             return;
 
-        UpdateAnimation();
-
+        // =================================
+        // 自分が操作していないプレイヤー
+        // =================================
         if (!IsOwner)
+        {
+            UpdateAnimation();
             return;
+        }
 
+        // =================================
+        // 自分の入力取得
+        // =================================
         float inputX = 0f;
 
         if (Input.GetKey(KeyCode.A))
@@ -176,65 +190,97 @@ public class PlayerMove : NetworkBehaviour
         if (Input.GetKey(KeyCode.D))
             inputX = 1f;
 
+        // ローカル側にも入力を保存
+        moveInput = new Vector2(inputX, 0f);
+
+        // 自分のアニメーションを更新
+        UpdateAnimation();
+
         fastFallInput = Input.GetKey(KeyCode.S);
 
+        // 移動情報をサーバーへ送信
         SendInputServerRpc(
             new Vector2(inputX, 0f),
             fastFallInput
         );
 
+        // ジャンプ
         if (Input.GetKeyDown(KeyCode.W))
+        {
             JumpServerRpc();
+        }
     }
 
+    // =================================
     // アニメーション更新
+    // =================================
+  
     private void UpdateAnimation()
     {
-        if (animator == null || !animator.enabled)
+        if (animator == null)
             return;
 
-        if (spriteRenderer == null)
-            return;
+        float animationInput;
 
-        float deltaX =
-            transform.position.x - previousPosition.x;
+        // 自分のプレイヤー・デバッグプレイヤー
+        if (IsOwner || debugMode)
+        {
+            animationInput = moveInput.x;
+        }
+        else
+        {
+            animationInput = NetworkAnimationSpeed.Value;
+        }
 
-        float speed =
-            Mathf.Abs(deltaX) /
-            Mathf.Max(Time.deltaTime, 0.0001f);
+        // 接地状態を取得
+        bool grounded;
 
-        animator.SetFloat("Speed", speed);
+        if (debugMode)
+        {
+            // デバッグプレイヤーはローカルの接地判定
+            grounded = isGrounded;
+        }
+        else
+        {
+            // 通常プレイヤーはネットワーク同期された接地状態
+            grounded = Grounded.Value;
+        }
 
-        animator.SetBool(
-            "Grounded",
-            debugMode ? isGrounded : Grounded.Value
+        // Animatorに接地状態を渡す
+        animator.SetBool("Grounded", grounded);
+
+        // 地面にいるときだけ歩行アニメーション
+        float animationSpeed = 0f;
+
+        if (grounded)
+        {
+            animationSpeed = Mathf.Abs(animationInput);
+        }
+
+        if (animationSpeed < 0.1f)
+            animationSpeed = 0f;
+
+        animator.SetFloat(
+            "Speed",
+            animationSpeed,
+            0.15f,
+            Time.deltaTime
         );
 
-        bool reverseFlipDirection = false;
-
-        if (lobbyPlayer != null)
+        // 左右の向き（反転）
+        if (spriteRenderer != null)
         {
-            int characterIndex =
-                lobbyPlayer.SelectedCharacter.Value;
+            if (animationInput > 0.01f)
+                spriteRenderer.flipX = true;  // 右移動
 
-            reverseFlipDirection =
-                characterIndex == 1 ||
-                characterIndex == 2;
+            else if (animationInput < -0.01f)
+                spriteRenderer.flipX = false; // 左移動
         }
-
-        if (deltaX > 0.001f)
-        {
-            spriteRenderer.flipX = !reverseFlipDirection;
-        }
-        else if (deltaX < -0.001f)
-        {
-            spriteRenderer.flipX = reverseFlipDirection;
-        }
-
-        previousPosition = transform.position;
     }
 
+    // =================================
     // 移動情報をサーバーへ送信
+    // =================================
     [ServerRpc(Delivery = RpcDelivery.Unreliable)]
     private void SendInputServerRpc(
         Vector2 input,
@@ -248,7 +294,9 @@ public class PlayerMove : NetworkBehaviour
         fastFallInput = fastFall;
     }
 
+    // =================================
     // ジャンプ処理
+    // =================================
     [ServerRpc]
     private void JumpServerRpc()
     {
@@ -276,7 +324,9 @@ public class PlayerMove : NetworkBehaviour
         stompInputBufferTimer = stompInputBufferTime;
     }
 
+    // =================================
     // 頭狩り成功時の大ジャンプ
+    // =================================
     private void HeadHuntJump()
     {
         rb.velocity = new Vector2(
@@ -291,6 +341,9 @@ public class PlayerMove : NetworkBehaviour
         Debug.Log("頭狩り成功！大ジャンプ！");
     }
 
+    // =================================
+    // 物理処理
+    // =================================
     private void FixedUpdate()
     {
         if (!IsGameScene())
@@ -317,7 +370,9 @@ public class PlayerMove : NetworkBehaviour
             }
         }
 
+        // =================================
         // 横移動
+        // =================================
         if (isSlippery)
         {
             if (Mathf.Abs(moveInput.x) > 0.01f)
@@ -361,7 +416,9 @@ public class PlayerMove : NetworkBehaviour
             );
         }
 
+        // =================================
         // Sキーを押している間、空中で重力を増やす
+        // =================================
         if (!isGrounded && fastFallInput)
         {
             rb.gravityScale += gravityIncrease;
@@ -377,8 +434,26 @@ public class PlayerMove : NetworkBehaviour
         }
 
         verticalVelocityBeforePhysics = rb.velocity.y;
+
+        // =================================
+        // アニメーション情報を同期
+        // =================================
+        if (IsSpawned && IsServer)
+        {
+            float input = moveInput.x;
+
+            if (Mathf.Abs(input) < 0.01f)
+            {
+                input = 0f;
+            }
+
+            NetworkAnimationSpeed.Value = input;
+        }
     }
 
+    // =================================
+    // 衝突開始
+    // =================================
     private void OnCollisionEnter2D(Collision2D collision)
     {
         if ((!debugMode && !IsServer) || !IsGameScene())
@@ -413,6 +488,9 @@ public class PlayerMove : NetworkBehaviour
         }
     }
 
+    // =================================
+    // 衝突継続
+    // =================================
     private void OnCollisionStay2D(Collision2D collision)
     {
         if ((!debugMode && !IsServer) || !IsGameScene())
@@ -427,6 +505,9 @@ public class PlayerMove : NetworkBehaviour
         }
     }
 
+    // =================================
+    // 衝突終了
+    // =================================
     private void OnCollisionExit2D(Collision2D collision)
     {
         if ((!debugMode && !IsServer) || !IsGameScene())
@@ -441,7 +522,9 @@ public class PlayerMove : NetworkBehaviour
         }
     }
 
+    // =================================
     // プレイヤーを踏みつけたか確認
+    // =================================
     private bool TryStompPlayer(Collision2D collision)
     {
         if (!IsServer || !IsGameScene())
@@ -518,7 +601,9 @@ public class PlayerMove : NetworkBehaviour
         return true;
     }
 
+    // =================================
     // 足場との接触状態を更新
+    // =================================
     private void UpdateGroundContact(Collision2D collision)
     {
         bool standingOnGround = false;
@@ -543,7 +628,9 @@ public class PlayerMove : NetworkBehaviour
         UpdateGroundedState();
     }
 
+    // =================================
     // 接地状態を更新
+    // =================================
     private void UpdateGroundedState()
     {
         groundColliders.RemoveWhere(
@@ -556,7 +643,9 @@ public class PlayerMove : NetworkBehaviour
             Grounded.Value = isGrounded;
     }
 
+    // =================================
     // 接地状態を解除
+    // =================================
     private void ClearGroundContacts()
     {
         groundColliders.Clear();
@@ -567,12 +656,15 @@ public class PlayerMove : NetworkBehaviour
             Grounded.Value = false;
     }
 
+    // =================================
     // GameSceneへの移動完了時
+    // =================================
     private void OnSceneLoadCompleted(
         string sceneName,
         LoadSceneMode loadSceneMode,
         List<ulong> clientsCompleted,
-        List<ulong> clientsTimedOut)
+        List<ulong> clientsTimedOut
+    )
     {
         if (sceneName != "GameScene")
             return;
@@ -624,9 +716,12 @@ public class PlayerMove : NetworkBehaviour
 
         ClearGroundContacts();
 
-        previousPosition = transform.position;
+        NetworkAnimationSpeed.Value = 0f;
     }
 
+    // =================================
+    // Network Despawn
+    // =================================
     public override void OnNetworkDespawn()
     {
         if (IsServer &&

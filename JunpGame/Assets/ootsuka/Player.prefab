@@ -130,7 +130,10 @@ MonoBehaviour:
   moveSpeed: 5
   startSpacing: 3
   jumpForce: 12
-  springJumpForce: 15
+  springJumpForce: 16
+  gravityIncrease: 0.01
+  maxGravityScale: 5
+  slipperyAcceleration: 20
   spawnY: -1
   animationPlaybackSpeed: 1
   stompJumpForce: 5
@@ -138,6 +141,7 @@ MonoBehaviour:
   stompTopTolerance: 0.2
   stompInputBufferTime: 0.11
   headHuntWindow: 0.11
+  debugMode: 0
 --- !u!114 &4687344847358866091
 MonoBehaviour:
   m_ObjectHideFlags: 0
