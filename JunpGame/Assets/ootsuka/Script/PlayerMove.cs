@@ -48,6 +48,63 @@ public class PlayerMove : NetworkBehaviour
     [Header("Debug Settings")]
     [SerializeField] private bool debugMode = false;
 
+    // =================================
+    // ターザンロープ設定
+    // =================================
+
+    [Header("Tarzan Rope Settings")]
+    public float tarzanSwingForce = 12f;
+
+    private bool debugTarzanSwinging = false;
+    private float tarzanInput = 0f;
+    private DistanceJoint2D tarzanJoint;
+
+    private Vector2 debugTarzanAnchorPosition;
+
+    private NetworkVariable<bool> TarzanSwinging =
+        new NetworkVariable<bool>(
+            false,
+            NetworkVariableReadPermission.Everyone,
+            NetworkVariableWritePermission.Server
+        );
+
+    private NetworkVariable<Vector2> TarzanAnchorPosition =
+        new NetworkVariable<Vector2>(
+            Vector2.zero,
+            NetworkVariableReadPermission.Everyone,
+            NetworkVariableWritePermission.Server
+        );
+
+    // ロープ描画用の情報
+    public bool TarzanSwingingForVisual
+    {
+        get { return IsTarzanSwinging(); }
+    }
+
+    public Vector2 TarzanAnchorForVisual
+    {
+        get
+        {
+            return IsSpawned
+                ? TarzanAnchorPosition.Value
+                : debugTarzanAnchorPosition;
+        }
+    }
+
+    public Vector2 TarzanPlayerPointForVisual
+    {
+        get
+        {
+            return rb != null
+                ? rb.worldCenterOfMass
+                : (Vector2)transform.position;
+        }
+    }
+
+    // =================================
+    // 内部変数
+    // =================================
+
     private float stompInputBufferTimer = 0f;
     private float stompOpportunityTimer = 0f;
     private bool stompOpportunityActive = false;
@@ -62,7 +119,6 @@ public class PlayerMove : NetworkBehaviour
     private Animator animator;
     private SpriteRenderer spriteRenderer;
 
-    // サーバーが受け取った移動入力
     private Vector2 moveInput;
 
     private bool isGrounded = false;
@@ -70,8 +126,10 @@ public class PlayerMove : NetworkBehaviour
     private HashSet<Collider2D> groundColliders =
         new HashSet<Collider2D>();
 
-    // アニメーション用の移動方向を全員に同期
-    // 正の値：右、負の値：左、0：停止
+    // =================================
+    // アニメーション同期
+    // =================================
+
     private NetworkVariable<float> NetworkAnimationSpeed =
         new NetworkVariable<float>(
             0f,
@@ -79,24 +137,51 @@ public class PlayerMove : NetworkBehaviour
             NetworkVariableWritePermission.Server
         );
 
-    // 接地状態をネットワーク同期
+    // =================================
+    // 接地状態同期
+    // =================================
+
     private NetworkVariable<bool> Grounded =
         new NetworkVariable<bool>(
             false,
             NetworkVariableReadPermission.Everyone,
             NetworkVariableWritePermission.Server
         );
+
+    // =================================
+    // シーン判定
+    // =================================
+
     private bool IsGameScene()
     {
         return SceneManager.GetActiveScene().name == "GameScene";
     }
 
+    // =================================
+    // ターザンロープ状態取得
+    // =================================
+
+    private bool IsTarzanSwinging()
+    {
+        if (IsSpawned)
+            return TarzanSwinging.Value;
+
+        return debugTarzanSwinging;
+    }
+
+    // =================================
     // 滑る床から呼び出される
+    // =================================
+
     public void SetSlippery(bool slippery, float friction)
     {
         isSlippery = slippery;
         slipperyFriction = Mathf.Clamp01(friction);
     }
+
+    // =================================
+    // 初期化
+    // =================================
 
     private void Awake()
     {
@@ -110,10 +195,12 @@ public class PlayerMove : NetworkBehaviour
         normalGravityScale = rb.gravityScale;
 
         if (animator != null)
-        {
             animator.speed = animationPlaybackSpeed;
-        }
     }
+
+    // =================================
+    // Network Spawn
+    // =================================
 
     public override void OnNetworkSpawn()
     {
@@ -127,14 +214,16 @@ public class PlayerMove : NetworkBehaviour
         }
     }
 
+    // =================================
+    // Update
+    // =================================
+
     private void Update()
     {
         if (!IsGameScene())
             return;
 
-        // =================================
         // デバッグモード
-        // =================================
         if (debugMode)
         {
             float x = 0f;
@@ -146,6 +235,19 @@ public class PlayerMove : NetworkBehaviour
                 x = 1f;
 
             moveInput = new Vector2(x, 0f);
+
+            if (debugTarzanSwinging)
+            {
+                tarzanInput = x;
+                fastFallInput = false;
+
+                UpdateAnimation();
+
+                if (Input.GetKeyDown(KeyCode.Space))
+                    ReleaseTarzanRope();
+
+                return;
+            }
 
             fastFallInput = Input.GetKey(KeyCode.S);
 
@@ -170,18 +272,42 @@ public class PlayerMove : NetworkBehaviour
         if (!IsSpawned)
             return;
 
-        // =================================
-        // 自分が操作していないプレイヤー
-        // =================================
+        // 他プレイヤー
         if (!IsOwner)
         {
             UpdateAnimation();
             return;
         }
 
-        // =================================
-        // 自分の入力取得
-        // =================================
+        // ターザンロープ中
+        if (TarzanSwinging.Value)
+        {
+            float swingX = 0f;
+
+            if (Input.GetKey(KeyCode.A))
+                swingX = -1f;
+
+            if (Input.GetKey(KeyCode.D))
+                swingX = 1f;
+
+            moveInput = new Vector2(swingX, 0f);
+            tarzanInput = swingX;
+            fastFallInput = false;
+
+            UpdateAnimation();
+
+            SendInputServerRpc(
+                new Vector2(swingX, 0f),
+                false
+            );
+
+            if (Input.GetKeyDown(KeyCode.Space))
+                ReleaseTarzanRopeServerRpc();
+
+            return;
+        }
+
+        // 通常移動入力
         float inputX = 0f;
 
         if (Input.GetKey(KeyCode.A))
@@ -190,15 +316,12 @@ public class PlayerMove : NetworkBehaviour
         if (Input.GetKey(KeyCode.D))
             inputX = 1f;
 
-        // ローカル側にも入力を保存
         moveInput = new Vector2(inputX, 0f);
 
-        // 自分のアニメーションを更新
         UpdateAnimation();
 
         fastFallInput = Input.GetKey(KeyCode.S);
 
-        // 移動情報をサーバーへ送信
         SendInputServerRpc(
             new Vector2(inputX, 0f),
             fastFallInput
@@ -206,15 +329,13 @@ public class PlayerMove : NetworkBehaviour
 
         // ジャンプ
         if (Input.GetKeyDown(KeyCode.W))
-        {
             JumpServerRpc();
-        }
     }
 
     // =================================
     // アニメーション更新
     // =================================
-  
+
     private void UpdateAnimation()
     {
         if (animator == null)
@@ -222,40 +343,21 @@ public class PlayerMove : NetworkBehaviour
 
         float animationInput;
 
-        // 自分のプレイヤー・デバッグプレイヤー
         if (IsOwner || debugMode)
-        {
             animationInput = moveInput.x;
-        }
         else
-        {
             animationInput = NetworkAnimationSpeed.Value;
-        }
 
-        // 接地状態を取得
-        bool grounded;
+        bool grounded = debugMode
+            ? isGrounded
+            : Grounded.Value;
 
-        if (debugMode)
-        {
-            // デバッグプレイヤーはローカルの接地判定
-            grounded = isGrounded;
-        }
-        else
-        {
-            // 通常プレイヤーはネットワーク同期された接地状態
-            grounded = Grounded.Value;
-        }
-
-        // Animatorに接地状態を渡す
         animator.SetBool("Grounded", grounded);
 
-        // 地面にいるときだけ歩行アニメーション
         float animationSpeed = 0f;
 
-        if (grounded)
-        {
+        if (grounded && !IsTarzanSwinging())
             animationSpeed = Mathf.Abs(animationInput);
-        }
 
         if (animationSpeed < 0.1f)
             animationSpeed = 0f;
@@ -267,25 +369,21 @@ public class PlayerMove : NetworkBehaviour
             Time.deltaTime
         );
 
-        // 左右の向き（反転）
         if (spriteRenderer != null)
         {
             if (animationInput > 0.01f)
-                spriteRenderer.flipX = true;  // 右移動
-
+                spriteRenderer.flipX = true;
             else if (animationInput < -0.01f)
-                spriteRenderer.flipX = false; // 左移動
+                spriteRenderer.flipX = false;
         }
     }
 
     // =================================
     // 移動情報をサーバーへ送信
     // =================================
+
     [ServerRpc(Delivery = RpcDelivery.Unreliable)]
-    private void SendInputServerRpc(
-        Vector2 input,
-        bool fastFall
-    )
+    private void SendInputServerRpc(Vector2 input, bool fastFall)
     {
         if (!IsGameScene())
             return;
@@ -297,10 +395,14 @@ public class PlayerMove : NetworkBehaviour
     // =================================
     // ジャンプ処理
     // =================================
+
     [ServerRpc]
     private void JumpServerRpc()
     {
         if (!IsGameScene())
+            return;
+
+        if (IsTarzanSwinging())
             return;
 
         if (isGrounded)
@@ -327,6 +429,7 @@ public class PlayerMove : NetworkBehaviour
     // =================================
     // 頭狩り成功時の大ジャンプ
     // =================================
+
     private void HeadHuntJump()
     {
         rb.velocity = new Vector2(
@@ -342,23 +445,153 @@ public class PlayerMove : NetworkBehaviour
     }
 
     // =================================
+    // ターザンロープを掴む
+    // =================================
+
+    public bool TryGrabTarzanRope(
+        Vector2 anchorPosition,
+        float swingForce
+    )
+    {
+        if (!IsGameScene())
+            return false;
+
+        if (IsTarzanSwinging())
+            return false;
+
+        if (!IsSpawned && !debugMode)
+            return false;
+
+        if (IsSpawned && !IsServer)
+            return false;
+
+        if (rb.bodyType != RigidbodyType2D.Dynamic)
+            return false;
+
+        tarzanSwingForce = swingForce;
+
+        float distance = Vector2.Distance(
+            rb.worldCenterOfMass,
+            anchorPosition
+        );
+
+        tarzanJoint =
+            gameObject.AddComponent<DistanceJoint2D>();
+
+        tarzanJoint.autoConfigureConnectedAnchor = false;
+        tarzanJoint.connectedBody = null;
+        tarzanJoint.connectedAnchor = anchorPosition;
+        tarzanJoint.autoConfigureDistance = false;
+        tarzanJoint.distance = Mathf.Max(0.1f, distance);
+        tarzanJoint.maxDistanceOnly = false;
+        tarzanJoint.enableCollision = false;
+
+        if (IsSpawned)
+        {
+            TarzanAnchorPosition.Value = anchorPosition;
+            TarzanSwinging.Value = true;
+        }
+        else
+        {
+            debugTarzanAnchorPosition = anchorPosition;
+            debugTarzanSwinging = true;
+        }
+
+        tarzanInput = 0f;
+        moveInput = Vector2.zero;
+        fastFallInput = false;
+
+        stompInputBufferTimer = 0f;
+        stompOpportunityTimer = 0f;
+        stompOpportunityActive = false;
+
+        ClearGroundContacts();
+
+        Debug.Log("ターザンロープを掴みました！");
+
+        return true;
+    }
+
+    // =================================
+    // ターザンロープを離す
+    // =================================
+
+    public void ReleaseTarzanRope()
+    {
+        if (IsSpawned && !IsServer)
+            return;
+
+        if (!IsTarzanSwinging())
+            return;
+
+        if (tarzanJoint != null)
+        {
+            Destroy(tarzanJoint);
+            tarzanJoint = null;
+        }
+
+        if (IsSpawned)
+            TarzanSwinging.Value = false;
+        else
+            debugTarzanSwinging = false;
+
+        moveInput = Vector2.zero;
+        tarzanInput = 0f;
+
+        // 速度を維持して飛び出す
+        Debug.Log("ターザンロープを離しました！");
+    }
+
+    // =================================
+    // オンライン版のロープ解除
+    // =================================
+
+    [ServerRpc]
+    private void ReleaseTarzanRopeServerRpc()
+    {
+        ReleaseTarzanRope();
+    }
+
+    // =================================
     // 物理処理
     // =================================
+
     private void FixedUpdate()
     {
         if (!IsGameScene())
             return;
 
-        if (!debugMode && (!IsSpawned || !IsServer))
+        if (IsSpawned && !IsServer)
             return;
 
-        // Wキー入力の受付時間を減らす
-        if (stompInputBufferTimer > 0f)
+        if (!IsSpawned && !debugMode)
+            return;
+
+        // ターザンロープ中
+        if (IsTarzanSwinging())
         {
-            stompInputBufferTimer -= Time.fixedDeltaTime;
+            if (tarzanJoint != null)
+            {
+                rb.AddForce(
+                    Vector2.right *
+                    moveInput.x *
+                    tarzanSwingForce
+                );
+            }
+
+            verticalVelocityBeforePhysics = rb.velocity.y;
+
+            if (IsSpawned && IsServer)
+                NetworkAnimationSpeed.Value = 0f;
+
+            return;
         }
 
-        // 踏みつけ後の頭狩り受付時間
+        // Wキー入力受付時間
+        if (stompInputBufferTimer > 0f)
+            stompInputBufferTimer -= Time.fixedDeltaTime;
+
+        // 頭狩り受付時間
         if (stompOpportunityActive)
         {
             stompOpportunityTimer -= Time.fixedDeltaTime;
@@ -370,16 +603,12 @@ public class PlayerMove : NetworkBehaviour
             }
         }
 
-        // =================================
         // 横移動
-        // =================================
         if (isSlippery)
         {
             if (Mathf.Abs(moveInput.x) > 0.01f)
             {
-                // 氷の上では徐々に加速する
-                float targetSpeed =
-                    moveInput.x * moveSpeed;
+                float targetSpeed = moveInput.x * moveSpeed;
 
                 float newSpeed = Mathf.MoveTowards(
                     rb.velocity.x,
@@ -394,9 +623,7 @@ public class PlayerMove : NetworkBehaviour
             }
             else
             {
-                // キーを離しても慣性で滑る
-                float newSpeed =
-                    rb.velocity.x * slipperyFriction;
+                float newSpeed = rb.velocity.x * slipperyFriction;
 
                 if (Mathf.Abs(newSpeed) < 0.05f)
                     newSpeed = 0f;
@@ -409,16 +636,13 @@ public class PlayerMove : NetworkBehaviour
         }
         else
         {
-            // 通常の床
             rb.velocity = new Vector2(
                 moveInput.x * moveSpeed,
                 rb.velocity.y
             );
         }
 
-        // =================================
-        // Sキーを押している間、空中で重力を増やす
-        // =================================
+        // Sキー高速落下
         if (!isGrounded && fastFallInput)
         {
             rb.gravityScale += gravityIncrease;
@@ -435,17 +659,13 @@ public class PlayerMove : NetworkBehaviour
 
         verticalVelocityBeforePhysics = rb.velocity.y;
 
-        // =================================
-        // アニメーション情報を同期
-        // =================================
+        // アニメーション情報同期
         if (IsSpawned && IsServer)
         {
             float input = moveInput.x;
 
             if (Mathf.Abs(input) < 0.01f)
-            {
                 input = 0f;
-            }
 
             NetworkAnimationSpeed.Value = input;
         }
@@ -454,15 +674,19 @@ public class PlayerMove : NetworkBehaviour
     // =================================
     // 衝突開始
     // =================================
+
     private void OnCollisionEnter2D(Collision2D collision)
     {
         if ((!debugMode && !IsServer) || !IsGameScene())
             return;
 
+        if (IsTarzanSwinging())
+            return;
+
         if (TryStompPlayer(collision))
             return;
 
-        // バネに着地したとき
+        // バネ
         if (collision.collider.CompareTag("Spring"))
         {
             if (rb.velocity.y <= 0f &&
@@ -483,31 +707,32 @@ public class PlayerMove : NetworkBehaviour
 
         // 通常の足場
         if (collision.collider.CompareTag("Ground"))
-        {
             UpdateGroundContact(collision);
-        }
     }
 
     // =================================
     // 衝突継続
     // =================================
+
     private void OnCollisionStay2D(Collision2D collision)
     {
         if ((!debugMode && !IsServer) || !IsGameScene())
+            return;
+
+        if (IsTarzanSwinging())
             return;
 
         if (TryStompPlayer(collision))
             return;
 
         if (collision.collider.CompareTag("Ground"))
-        {
             UpdateGroundContact(collision);
-        }
     }
 
     // =================================
     // 衝突終了
     // =================================
+
     private void OnCollisionExit2D(Collision2D collision)
     {
         if ((!debugMode && !IsServer) || !IsGameScene())
@@ -525,9 +750,13 @@ public class PlayerMove : NetworkBehaviour
     // =================================
     // プレイヤーを踏みつけたか確認
     // =================================
+
     private bool TryStompPlayer(Collision2D collision)
     {
-        if (!IsServer || !IsGameScene())
+        if (!debugMode && !IsServer)
+            return false;
+
+        if (!IsGameScene())
             return false;
 
         PlayerMove otherPlayer =
@@ -558,9 +787,7 @@ public class PlayerMove : NetworkBehaviour
 
         if (heightDifference < -stompTopTolerance ||
             heightDifference > stompTopTolerance * 2f)
-        {
             return false;
-        }
 
         bool fromAbove = false;
 
@@ -580,21 +807,16 @@ public class PlayerMove : NetworkBehaviour
 
         ClearGroundContacts();
 
-        // 通常の小さなジャンプ
         rb.velocity = new Vector2(
             rb.velocity.x,
             stompJumpForce
         );
 
-        // 頭狩り受付を開始
         stompOpportunityActive = true;
         stompOpportunityTimer = headHuntWindow;
 
-        // 踏みつけ前にWキーが押されていた場合
         if (stompInputBufferTimer > 0f)
-        {
             HeadHuntJump();
-        }
 
         Debug.Log("プレイヤーを踏みつけた！");
 
@@ -604,6 +826,7 @@ public class PlayerMove : NetworkBehaviour
     // =================================
     // 足場との接触状態を更新
     // =================================
+
     private void UpdateGroundContact(Collision2D collision)
     {
         bool standingOnGround = false;
@@ -621,9 +844,7 @@ public class PlayerMove : NetworkBehaviour
             return;
 
         if (standingOnGround)
-        {
             groundColliders.Add(collision.collider);
-        }
 
         UpdateGroundedState();
     }
@@ -631,6 +852,7 @@ public class PlayerMove : NetworkBehaviour
     // =================================
     // 接地状態を更新
     // =================================
+
     private void UpdateGroundedState()
     {
         groundColliders.RemoveWhere(
@@ -639,26 +861,27 @@ public class PlayerMove : NetworkBehaviour
 
         isGrounded = groundColliders.Count > 0;
 
-        if (!debugMode)
+        if (!debugMode && IsSpawned && IsServer)
             Grounded.Value = isGrounded;
     }
 
     // =================================
     // 接地状態を解除
     // =================================
+
     private void ClearGroundContacts()
     {
         groundColliders.Clear();
-
         isGrounded = false;
 
-        if (!debugMode)
+        if (!debugMode && IsSpawned && IsServer)
             Grounded.Value = false;
     }
 
     // =================================
     // GameSceneへの移動完了時
     // =================================
+
     private void OnSceneLoadCompleted(
         string sceneName,
         LoadSceneMode loadSceneMode,
@@ -666,38 +889,27 @@ public class PlayerMove : NetworkBehaviour
         List<ulong> clientsTimedOut
     )
     {
-        if (sceneName != "GameScene")
-            return;
-
-        if (!IsServer)
+        if (sceneName != "GameScene" || !IsServer)
             return;
 
         var connectedIds =
             NetworkManager.Singleton.ConnectedClientsIds;
 
-        ulong[] clientIds =
-            new ulong[connectedIds.Count];
+        ulong[] clientIds = new ulong[connectedIds.Count];
 
         for (int i = 0; i < connectedIds.Count; i++)
-        {
             clientIds[i] = connectedIds[i];
-        }
 
         Array.Sort(clientIds);
 
         int playerIndex =
             Array.IndexOf(clientIds, OwnerClientId);
 
-        // 左から等間隔に配置
         float x =
             (playerIndex - (clientIds.Length - 1) / 2f)
             * startSpacing;
 
-        transform.position = new Vector3(
-            x,
-            spawnY,
-            0f
-        );
+        transform.position = new Vector3(x, spawnY, 0f);
 
         rb.velocity = Vector2.zero;
         rb.gravityScale = normalGravityScale;
@@ -714,6 +926,17 @@ public class PlayerMove : NetworkBehaviour
 
         stompContacts.Clear();
 
+        if (tarzanJoint != null)
+        {
+            Destroy(tarzanJoint);
+            tarzanJoint = null;
+        }
+
+        TarzanSwinging.Value = false;
+        TarzanAnchorPosition.Value = Vector2.zero;
+
+        tarzanInput = 0f;
+
         ClearGroundContacts();
 
         NetworkAnimationSpeed.Value = 0f;
@@ -722,6 +945,7 @@ public class PlayerMove : NetworkBehaviour
     // =================================
     // Network Despawn
     // =================================
+
     public override void OnNetworkDespawn()
     {
         if (IsServer &&
@@ -732,10 +956,19 @@ public class PlayerMove : NetworkBehaviour
                 -= OnSceneLoadCompleted;
         }
 
+        if (tarzanJoint != null)
+        {
+            Destroy(tarzanJoint);
+            tarzanJoint = null;
+        }
+
         moveInput = Vector2.zero;
         fastFallInput = false;
 
         isSlippery = false;
+
+        debugTarzanSwinging = false;
+        tarzanInput = 0f;
 
         if (rb != null)
             rb.gravityScale = normalGravityScale;

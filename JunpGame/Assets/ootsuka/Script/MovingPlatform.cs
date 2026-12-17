@@ -23,61 +23,89 @@ public class MovingPlatform : NetworkBehaviour
 
     private Rigidbody2D rb;
 
-    private Vector2 startPosition;
-
-    private float rightLimit;
+    private float startX;
     private float leftLimit;
+    private float totalDistance;
 
-    private int direction;
+    // HostとClientで共有する開始時刻
+    private NetworkVariable<double> startServerTime =
+        new NetworkVariable<double>(
+            0,
+            NetworkVariableReadPermission.Everyone,
+            NetworkVariableWritePermission.Server
+        );
+
+    private double localStartTime;
 
     private void Awake()
     {
         rb = GetComponent<Rigidbody2D>();
 
-        InitializeMovement();
+        startX = rb.position.x;
+
+        leftLimit = startX - leftDistance;
+        totalDistance = leftDistance + rightDistance;
     }
 
-    private void InitializeMovement()
+    public override void OnNetworkSpawn()
     {
-        startPosition = rb.position;
-
-        rightLimit = startPosition.x + rightDistance;
-        leftLimit = startPosition.x - leftDistance;
-
-        direction =
-            startDirection == StartDirection.Right ? 1 : -1;
+        if (IsServer)
+        {
+            startServerTime.Value =
+                NetworkManager.ServerTime.Time;
+        }
     }
 
     private void FixedUpdate()
     {
-        // ネットワーク接続中はHostだけが移動させる
-        if (NetworkManager.Singleton != null &&
-            NetworkManager.Singleton.IsListening &&
-            !NetworkManager.Singleton.IsServer)
-        {
+        if (totalDistance <= 0 || moveSpeed <= 0)
             return;
-        }
 
-        float nextX =
-            rb.position.x +
-            direction * moveSpeed * Time.fixedDeltaTime;
+        double elapsed;
 
-        // 右端
-        if (nextX >= rightLimit)
+        // ネットワーク接続中
+        if (NetworkManager.Singleton != null &&
+            NetworkManager.Singleton.IsListening)
         {
-            nextX = rightLimit;
-            direction = -1;
+            if (!IsSpawned)
+                return;
+
+            elapsed =
+                NetworkManager.ServerTime.Time -
+                startServerTime.Value;
+        }
+        else
+        {
+            // オフライン・デバッグ用
+            if (localStartTime == 0)
+                localStartTime = Time.timeAsDouble;
+
+            elapsed = Time.timeAsDouble - localStartTime;
         }
 
-        // 左端
-        else if (nextX <= leftLimit)
+        // 移動方向を含めた進行距離
+        float phase = leftDistance +
+                      (float)(elapsed * moveSpeed);
+
+        if (startDirection == StartDirection.Left)
         {
-            nextX = leftLimit;
-            direction = 1;
+            phase = 2f * totalDistance - leftDistance -
+                    (float)(elapsed * moveSpeed);
         }
+
+        // 左右の往復運動
+        float cycle = 2f * totalDistance;
+
+        phase = Mathf.Repeat(phase, cycle);
+
+        float offset = phase <= totalDistance
+            ? phase
+            : cycle - phase;
+
+        float targetX = leftLimit + offset;
 
         rb.MovePosition(
-            new Vector2(nextX, rb.position.y)
+            new Vector2(targetX, rb.position.y)
         );
     }
 }
